@@ -249,6 +249,10 @@ The CI workflow (`.github/workflows/ci.yml`) runs all of the above on Linux, mac
 
 Capframe is taking a small number of design partners in regulated industries (financial services, healthcare, defense) for the v1 release. If you're deploying AI agents in a regulated environment, email [hello@capframe.ai](mailto:hello@capframe.ai).
 
+## Maintainer
+
+Built and maintained by Euan Crosson (Monaghan, Ireland). Security: [security@capframe.ai](mailto:security@capframe.ai)
+
 ## Contributing
 
 Contributions welcome. The fastest path is opening an issue describing the use case you want supported — we'll triage and tag good first issues.
