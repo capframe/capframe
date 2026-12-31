@@ -34,7 +34,7 @@ capframe-findings  = { workspace = true }
 # with mcp-recon releases that change the classifier surface. The
 # `--external` flag still routes through the on-PATH binary if a user
 # needs a different version than the one we compiled against.
-mcp-recon-core     = { git = "https://github.com/euanmcrosson-dotcom/mcp-recon", tag = "v0.0.13" }
+mcp-recon-core     = { git = "https://github.com/euanmcrosson-dotcom/mcp-recon", tag = "v0.0.14" }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }
