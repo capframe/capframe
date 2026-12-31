@@ -28,7 +28,7 @@ use crate::modules::{dispatch, Module};
 /// the `tag` value in this crate's Cargo.toml. Used as `scanner.version`
 /// in the emitted envelope so consumers can see exactly which classifier
 /// did the work.
-const MCP_RECON_CORE_VERSION: &str = "0.0.13";
+const MCP_RECON_CORE_VERSION: &str = "0.0.14";
 
 #[derive(ClapArgs, Debug)]
 #[command(about = "Discover the tool surface of an MCP server")]
@@ -363,6 +363,9 @@ mod tests {
             tool: None,
             remediation: None,
             mappings: mcp_recon_core::Mappings::default(),
+            // Left empty on purpose: translate_finding must derive CAST
+            // from `category` itself, not trust the core-provided tag.
+            cast_category: Vec::new(),
         };
         let out = translate_finding(&core);
         assert!(
@@ -387,6 +390,9 @@ mod tests {
             tool: None,
             remediation: None,
             mappings: mcp_recon_core::Mappings::default(),
+            // Left empty on purpose: translate_finding must derive CAST
+            // from `category` itself, not trust the core-provided tag.
+            cast_category: Vec::new(),
         };
         let out = translate_finding(&core);
         assert!(
@@ -412,6 +418,7 @@ mod tests {
                 nist_rmf: vec!["MANAGE-2.2".into()],
                 mitre_atlas: vec!["T0051".into()],
             },
+            cast_category: Vec::new(),
         };
         let out = translate_finding(&core);
         assert_eq!(out.id, "f-r4-test");
