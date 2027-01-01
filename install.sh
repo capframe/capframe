@@ -40,9 +40,15 @@ detect_target() {
 
 resolve_version() {
     if [ "$VERSION" = "latest" ]; then
-        curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-            | sed -n 's/.*"tag_name":[[:space:]]*"\(.*\)".*/\1/p' \
-            | head -n1
+        # Follow the web redirect github.com/<repo>/releases/latest ->
+        # .../releases/tag/<tag> instead of calling api.github.com, whose
+        # unauthenticated limit (60/hour per IP) breaks installs on shared IPs.
+        final=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") \
+            || fatal "could not reach github.com/$REPO/releases/latest"
+        case "$final" in
+            */releases/tag/*) printf '%s' "${final##*/releases/tag/}" ;;
+            *) fatal "unexpected redirect for latest release: $final" ;;
+        esac
     else
         printf '%s' "$VERSION"
     fi

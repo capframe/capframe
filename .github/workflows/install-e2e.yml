@@ -1,0 +1,57 @@
+name: install-e2e
+
+# What a brand-new user gets: run the install script on clean Linux distros
+# (no GitHub token inside), then install/doctor/find/bind/guard/report.
+# Added after v0.2.1 shipped for seven months with `bind` broken and the CLI
+# unable to start on glibc < 2.39 — nothing exercised the real install path.
+#
+# - schedule / release / dispatch: the PUBLIC https://capframe.ai/install path
+# - pull_request touching the installer: the PR's own install.sh
+
+on:
+  schedule:
+    - cron: "30 6 * * *"
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - install.sh
+      - crates/capframe-cli/src/commands/install.rs
+      - crates/capframe-cli/src/modules.rs
+      - tests/e2e/**
+      - .github/workflows/install-e2e.yml
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-install:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - debian:bookworm-slim
+          - ubuntu:22.04
+          - rockylinux:9
+          - ubuntu:24.04
+    steps:
+      - name: base tools (a fresh machine has little else)
+        run: |
+          if command -v apt-get >/dev/null; then
+            apt-get update -qq && apt-get install -qq -y curl ca-certificates git tar >/dev/null
+          else
+            dnf -q -y install tar git >/dev/null
+          fi
+      - uses: actions/checkout@v7
+      - name: fresh install e2e (public capframe.ai/install)
+        if: github.event_name != 'pull_request'
+        run: sh tests/e2e/fresh-install.sh
+      - name: fresh install e2e (this PR's install.sh)
+        if: github.event_name == 'pull_request'
+        env:
+          INSTALL_SCRIPT: ./install.sh
+        run: sh tests/e2e/fresh-install.sh

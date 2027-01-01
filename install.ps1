@@ -18,8 +18,14 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
 $target = "$arch-pc-windows-msvc"
 
 if ($Version -eq 'latest') {
-    $rel = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest"
-    $Version = $rel.tag_name
+    # Follow the web redirect github.com/<repo>/releases/latest ->
+    # .../releases/tag/<tag> instead of calling api.github.com, whose
+    # unauthenticated limit (60/hour per IP) breaks installs on shared IPs.
+    $resp = Invoke-WebRequest "https://github.com/$Repo/releases/latest" -Method Head -UseBasicParsing
+    # Windows PowerShell 5.1 exposes ResponseUri; PowerShell 7 exposes RequestMessage.RequestUri.
+    $final = if ($resp.BaseResponse.ResponseUri) { $resp.BaseResponse.ResponseUri.AbsoluteUri } else { $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }
+    if ($final -notmatch '/releases/tag/([^/]+)$') { Die "unexpected redirect for latest release: $final" }
+    $Version = $Matches[1]
 }
 Info "Installing capframe $Version for $target"
 
