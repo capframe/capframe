@@ -560,6 +560,10 @@ fn b64(data: &[u8]) -> String {
 // ----------------------------------------------------------------------------
 
 fn render_pdf(doc: &FindingsV2, out: &Path, requested: Option<&str>) -> Result<()> {
+    // Absolute first: the temp HTML sits beside `out` and is handed to the
+    // browser as a file:// URL, so a relative path loads nothing.
+    let out_abs = absolute_out(out)?;
+    let out = out_abs.as_path();
     let tmp_html = tempfile_path(out, "html")?;
     write_new(&tmp_html, render_html(doc).into_string().as_bytes())?;
 
@@ -603,6 +607,32 @@ fn render_pdf(doc: &FindingsV2, out: &Path, requested: Option<&str>) -> Result<(
     let _ = fs::remove_dir_all(&profile);
     if !status.success() {
         bail!("{tool} exited {status} writing {}", out.display());
+    }
+    // Chromium exits 0 even when the page fails to load, so a clean status
+    // proves nothing. Fail closed unless a real PDF was written.
+    verify_pdf(out).with_context(|| format!("{tool} reported success but produced no PDF"))
+}
+
+/// Resolve `out` against the current directory without requiring it to exist
+/// (`fs::canonicalize` would). `std::path::absolute` needs Rust 1.79; MSRV is 1.78.
+fn absolute_out(out: &Path) -> Result<PathBuf> {
+    if out.is_absolute() {
+        return Ok(out.to_path_buf());
+    }
+    Ok(std::env::current_dir()
+        .context("resolve current directory for --out")?
+        .join(out))
+}
+
+/// The output must exist and start with the `%PDF-` magic bytes.
+fn verify_pdf(path: &Path) -> Result<()> {
+    let mut head = [0u8; 5];
+    let mut f =
+        fs::File::open(path).with_context(|| format!("{} was not written", path.display()))?;
+    use std::io::Read as _;
+    let n = f.read(&mut head)?;
+    if n < 5 || &head != b"%PDF-" {
+        bail!("{} is not a PDF (missing %PDF- header)", path.display());
     }
     Ok(())
 }
@@ -767,6 +797,54 @@ footer{margin-top:40px;padding-top:14px;border-top:1px solid var(--line);display
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--out report.pdf` (the README example): `Path::parent()` of a bare
+    /// filename is "" not None, so the temp HTML got a relative path and the
+    /// `file:///` URL pointed at the drive root. Chrome printed nothing.
+    #[test]
+    fn pdf_temp_html_is_absolute_for_a_bare_out_filename() {
+        let out = absolute_out(Path::new("report.pdf")).unwrap();
+        let tmp = tempfile_path(&out, "html").unwrap();
+        assert!(
+            tmp.is_absolute(),
+            "temp html must be absolute, got {}",
+            tmp.display()
+        );
+        let cwd = std::env::current_dir().unwrap();
+        assert!(
+            tmp.starts_with(&cwd),
+            "temp html should sit beside the output in {}, got {}",
+            cwd.display(),
+            tmp.display()
+        );
+    }
+
+    /// Chrome exits 0 even when the page fails to load, and `report` trusted
+    /// that: exit 0, "success", no file. The output must be verified.
+    #[test]
+    fn pdf_output_is_verified_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("none.pdf");
+        assert!(
+            verify_pdf(&missing).is_err(),
+            "a missing PDF must be an error"
+        );
+        let empty = dir.path().join("empty.pdf");
+        fs::write(&empty, b"").unwrap();
+        assert!(
+            verify_pdf(&empty).is_err(),
+            "an empty file must be an error"
+        );
+        let html = dir.path().join("html.pdf");
+        fs::write(&html, b"<html>error page</html>").unwrap();
+        assert!(
+            verify_pdf(&html).is_err(),
+            "a non-PDF file must be an error"
+        );
+        let ok = dir.path().join("ok.pdf");
+        fs::write(&ok, b"%PDF-1.7\n...").unwrap();
+        assert!(verify_pdf(&ok).is_ok());
+    }
 
     #[test]
     fn renders_cast_pills_on_finding() {
