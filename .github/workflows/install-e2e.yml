@@ -20,6 +20,7 @@ on:
   pull_request:
     paths:
       - install.sh
+      - install.ps1
       - crates/capframe-cli/src/commands/install.rs
       - crates/capframe-cli/src/modules.rs
       - tests/e2e/**
@@ -59,3 +60,40 @@ jobs:
         env:
           INSTALL_SCRIPT: ./install.sh
         run: sh tests/e2e/fresh-install.sh
+
+  # macOS (Apple Silicon) runs the same POSIX script natively. GitHub no longer
+  # offers an Intel macOS runner, so x86_64-apple-darwin is only covered by its
+  # release build, not by this e2e.
+  fresh-install-macos:
+    name: macos-latest (arm64)
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: fresh install e2e (public capframe.ai/install)
+        if: github.event_name != 'pull_request'
+        run: sh tests/e2e/fresh-install.sh
+      - name: fresh install e2e (this PR's install.sh)
+        if: github.event_name == 'pull_request'
+        env:
+          INSTALL_SCRIPT: ./install.sh
+        run: sh tests/e2e/fresh-install.sh
+
+  # Windows PowerShell 5.1: what `iwr -useb capframe.ai/install.ps1 | iex`
+  # runs on a stock Windows machine (not pwsh 7).
+  fresh-install-windows:
+    name: windows-latest (PowerShell 5.1)
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: fresh install e2e (public capframe.ai/install.ps1)
+        if: github.event_name != 'pull_request'
+        shell: powershell
+        run: ./tests/e2e/fresh-install.ps1
+      - name: fresh install e2e (this PR's install.ps1)
+        if: github.event_name == 'pull_request'
+        shell: powershell
+        env:
+          INSTALL_SCRIPT: ./install.ps1
+        run: ./tests/e2e/fresh-install.ps1
