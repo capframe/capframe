@@ -49,6 +49,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # On workflow_dispatch, build the requested tag, not the branch the
+          # dispatch ran from (else binaries carry the tag's name but other code).
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: setup rust
         uses: dtolnay/rust-toolchain@stable
@@ -121,6 +125,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # On workflow_dispatch, build the requested tag, not the branch the
+          # dispatch ran from (else binaries carry the tag's name but other code).
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - uses: actions/download-artifact@v8
         with:
