@@ -26,6 +26,10 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             archive: tar.gz
+            # Built in cross's old-glibc image. A native ubuntu-latest build
+            # links GLIBC_2.39, so v0.2.1 would not start on Ubuntu 22.04,
+            # Debian 12 or RHEL 9. Same fix as mcp-recon v0.0.15.
+            use_cross: true
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             archive: tar.gz
