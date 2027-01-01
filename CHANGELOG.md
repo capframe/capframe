@@ -11,6 +11,32 @@ own changelogs in their own repos.
 
 ## [Unreleased]
 
+## [0.2.4] — 2027-01-01
+
+### Added
+
+- **`capframe find` accepts an MCP client config.** `capframe find
+  ./claude_desktop_config.json` (or a Cursor/Cline config, detected by its
+  `mcpServers` key) launches each server with the installed, version-checked
+  `mcp-recon enumerate` and classifies the live tool surface. Before this,
+  `find` only read an existing inventory, so the README's first step failed.
+  It fails closed: if no server yields a tool, it exits 1 instead of writing a
+  "clean" 0-finding result.
+
+### Fixed
+
+- **PDF reports with a relative `--out` were silently not written.**
+  `--out report.pdf` (the README example) gave the browser a broken file URL.
+  Chrome exits 0 on a failed page load, so `report` exited 0 with no PDF.
+  `--out` is now resolved to absolute, and the output must start with `%PDF-`
+  or `report` fails.
+
+### Changed
+
+- **Leaderboard: README-only clean scans are marked `limited`** (not graded)
+  and sort after every scored row. A registry scan with no findings and no
+  parameter schemas never ran the input rules, so its 100 carried no signal.
+
 ## [0.2.3] — 2027-01-01
 
 ### Changed
