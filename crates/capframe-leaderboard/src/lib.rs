@@ -97,6 +97,13 @@ pub struct Row {
     /// source findings.v2 document's findings[i].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Finding>,
+    /// True when the scan could not see enough to grade: a registry (README)
+    /// scan with no findings and no parameter schemas, so the input rules
+    /// never ran. `score` is still the formula's value, but consumers should
+    /// show "limited scan", not a grade. Limited rows sort after every scored
+    /// row. Omitted (false) in older board files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
 }
 
 /// Compute score from severity counts using the public formula.
@@ -178,8 +185,18 @@ fn is_unscored(doc: &FindingsV2) -> bool {
             .all(|t| t.description.is_none() && t.parameters.is_none())
 }
 
+/// True when a clean result carries no signal: a README-only scan with no
+/// findings whose tools expose no parameter schema. Findings are evidence,
+/// so any scan with findings is graded; so is any live (sandbox/http) scan.
+fn is_limited(doc: &FindingsV2) -> bool {
+    doc.server.source == ServerSource::Registry
+        && doc.findings.is_empty()
+        && doc.tools.iter().all(|t| t.parameters.is_none())
+}
+
 /// Convert one v2 document into a leaderboard row.
 fn row_from(doc: FindingsV2) -> Row {
+    let limited = is_limited(&doc);
     // Score from the actual findings, not the producer's self-reported summary:
     // a doc that declares a clean summary while shipping Criticals must not be
     // able to claim a perfect score and top the board.
@@ -204,6 +221,7 @@ fn row_from(doc: FindingsV2) -> Row {
         counts,
         last_scanned: doc.scanned_at,
         findings: doc.findings,
+        limited,
     }
 }
 
@@ -307,7 +325,14 @@ pub fn build(dir: &Path, now: OffsetDateTime) -> Result<Leaderboard> {
             )
         });
     }
-    rows.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.handle.cmp(&b.handle)));
+    // Scored rows first (best score first), then limited rows: a scan that
+    // saw too little to grade must never outrank one that was graded.
+    rows.sort_by(|a, b| {
+        a.limited
+            .cmp(&b.limited)
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| a.handle.cmp(&b.handle))
+    });
     Ok(Leaderboard {
         schema_version: LEADERBOARD_SCHEMA_VERSION.to_string(),
         generated_at: now,
