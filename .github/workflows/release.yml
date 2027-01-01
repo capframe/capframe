@@ -26,6 +26,10 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             archive: tar.gz
+            # Built in cross's old-glibc image. A native ubuntu-latest build
+            # links GLIBC_2.39, so v0.2.1 would not start on Ubuntu 22.04,
+            # Debian 12 or RHEL 9. Same fix as mcp-recon v0.0.15.
+            use_cross: true
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             archive: tar.gz
@@ -45,6 +49,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # On workflow_dispatch, build the requested tag, not the branch the
+          # dispatch ran from (else binaries carry the tag's name but other code).
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: setup rust
         uses: dtolnay/rust-toolchain@stable
@@ -117,6 +125,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # On workflow_dispatch, build the requested tag, not the branch the
+          # dispatch ran from (else binaries carry the tag's name but other code).
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - uses: actions/download-artifact@v8
         with:

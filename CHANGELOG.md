@@ -11,6 +11,22 @@ own changelogs in their own repos.
 
 ## [Unreleased]
 
+## [0.2.2] — 2027-01-01
+
+### Fixed
+
+- **Linux x86_64 binary now starts on glibc older than 2.39.** v0.2.1 was built
+  natively on ubuntu-latest and failed on Ubuntu 22.04, Debian 12 and RHEL 9.
+  It is now built with `cross`, like aarch64.
+- **`capframe bind` works with capnagent 0.9.x.** v0.2.1's version band stopped
+  at <0.8, so bind refused every capnagent the installer fetched after May.
+  (Fix merged as #44; first release to ship it.)
+- **`capframe doctor` checks the same version band as dispatch**, so it no longer
+  reports `OK` for a module that `bind` / `find` / `guard` would refuse.
+
+Also ships everything merged since v0.2.1 (see entries below), including the
+in-process `find` engine on mcp-recon-core v0.0.14 (R11 tool-poisoning).
+
 ### Fixed
 
 - **Leaderboard: scans with nothing to inspect no longer score a perfect
