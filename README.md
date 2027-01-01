@@ -98,6 +98,11 @@ capframe report --findings capframe.findings.json --format html --out report.htm
 capframe report --findings capframe.findings.json --format pdf  --out report.pdf
 ```
 
+> **Windows PowerShell 5.1:** it strips bare `"` from arguments passed to native
+> programs, so the JSON above arrives as `{amount: 50}` and fails to parse.
+> Escape the inner quotes: `capframe guard evaluate ./policy.yaml order.refund '{\"amount\": 50}'`.
+> On macOS and Linux shells, use the form shown above.
+
 `--format pdf` requires `weasyprint` or a Chromium/Chrome binary on `PATH`. Capframe auto-detects whichever is present; override with `--pdf-tool weasyprint|chromium|chrome`.
 
 `--limit` is repeatable. It replaces the old `--max-refund` flag with a generic constraint passthrough. Keys must match `[A-Za-z0-9_.]+`. The dispatcher forwards each one as `--limit key=value` to the underlying bind module.
