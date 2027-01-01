@@ -5,14 +5,17 @@ name: install-e2e
 # Added after v0.2.1 shipped for seven months with `bind` broken and the CLI
 # unable to start on glibc < 2.39 — nothing exercised the real install path.
 #
-# - schedule / release / dispatch: the PUBLIC https://capframe.ai/install path
+# - schedule / after Release / dispatch: the PUBLIC https://capframe.ai/install path
 # - pull_request touching the installer: the PR's own install.sh
 
 on:
   schedule:
     - cron: "30 6 * * *"
-  release:
-    types: [published]
+  # Not `release: published`: a release created by the Release workflow's
+  # GITHUB_TOKEN doesn't trigger other workflows. Run once Release succeeds.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
   pull_request:
     paths:
@@ -28,6 +31,7 @@ permissions:
 jobs:
   fresh-install:
     name: ${{ matrix.image }}
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     strategy:
