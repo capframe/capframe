@@ -25,13 +25,17 @@ fn builds_leaderboard_sorted_by_score_desc() {
     assert_eq!(board.schema_version, LEADERBOARD_SCHEMA_VERSION);
     assert_eq!(board.total_scanned, 3);
     assert_eq!(board.rows.len(), 3);
-    // good = 100, mid = 100 - (4+2) = 94, risky = 100 - (10+2) = 88
-    assert_eq!(board.rows[0].score, SCORE_MAX);
-    assert_eq!(board.rows[0].handle, "npm:@safe/good-server@1.0.0");
-    assert_eq!(board.rows[1].score, 94);
-    assert_eq!(board.rows[1].handle, "pypi:mid-server@0.5.0");
-    assert_eq!(board.rows[2].score, 88);
-    assert_eq!(board.rows[2].handle, "npm:@risky/exec-server@2.0.0");
+    // mid = 100 - (4+2) = 94, risky = 100 - (10+2) = 88: scored, best first.
+    assert_eq!(board.rows[0].score, 94);
+    assert_eq!(board.rows[0].handle, "pypi:mid-server@0.5.0");
+    assert!(!board.rows[0].limited);
+    assert_eq!(board.rows[1].score, 88);
+    assert_eq!(board.rows[1].handle, "npm:@risky/exec-server@2.0.0");
+    // good is a README-only scan with no schema and no findings: the formula
+    // still says 100, but it's limited and sorts after every scored row.
+    assert_eq!(board.rows[2].handle, "npm:@safe/good-server@1.0.0");
+    assert_eq!(board.rows[2].score, SCORE_MAX);
+    assert!(board.rows[2].limited);
 }
 
 #[test]
@@ -454,4 +458,111 @@ fn all_unscored_dir_errors_instead_of_publishing_empty() {
         err.to_string().contains("unscored"),
         "an all-unscored run must say so, not claim the dir was empty, got: {err}"
     );
+}
+
+// ── limited scans (README-only, no schemas, no findings) ────────────────────
+// A registry scan reads package metadata only. With no parameter schemas the
+// input-validation rules (R1/R2/R4) cannot run, so "no findings" is not
+// evidence of safety. 21 of the 21 perfect scores on the 2027-01-01 board were
+// such rows, one of them @e2b/mcp-server, whose sandbox scan has findings.
+
+#[test]
+fn readme_only_clean_scan_is_limited_and_ranks_below_every_scored_row() {
+    let dir = TempDir::new().unwrap();
+    // A genuinely-scored server with a real finding (score 98).
+    write_doc(
+        dir.path(),
+        "scored",
+        "npm:scored@1.0.0",
+        "2027-01-01T07:00:00Z",
+        "sandbox",
+        REAL_TOOL,
+        MEDIUM,
+    );
+    // README-only, description but no schema, no findings.
+    write_doc(
+        dir.path(),
+        "thin",
+        "npm:thin@1.0.0",
+        "2027-01-01T07:00:00Z",
+        "registry",
+        REAL_TOOL,
+        "[]",
+    );
+    let board = build(dir.path(), OffsetDateTime::UNIX_EPOCH).unwrap();
+    let thin = board
+        .rows
+        .iter()
+        .find(|r| r.handle == "npm:thin@1.0.0")
+        .unwrap();
+    assert!(
+        thin.limited,
+        "README-only clean scan must be marked limited"
+    );
+    assert_eq!(
+        board.rows.last().unwrap().handle,
+        "npm:thin@1.0.0",
+        "a limited row must never outrank a scored one, even at 100 vs 98"
+    );
+    assert!(
+        !board
+            .rows
+            .iter()
+            .find(|r| r.handle == "npm:scored@1.0.0")
+            .unwrap()
+            .limited
+    );
+}
+
+#[test]
+fn registry_scan_with_findings_is_scored_not_limited() {
+    // Findings are evidence: a README scan that found something is a real score.
+    let dir = TempDir::new().unwrap();
+    write_doc(
+        dir.path(),
+        "f",
+        "npm:f@1.0.0",
+        "2027-01-01T07:00:00Z",
+        "registry",
+        REAL_TOOL,
+        MEDIUM,
+    );
+    let board = build(dir.path(), OffsetDateTime::UNIX_EPOCH).unwrap();
+    assert!(!board.rows[0].limited);
+}
+
+#[test]
+fn registry_scan_with_parameter_schemas_is_scored_not_limited() {
+    // If the README documents schemas, the input rules could run: a clean
+    // result there is a real (if static) score.
+    let dir = TempDir::new().unwrap();
+    let with_schema = r#"[{"name":"get","description":"Get a thing.","parameters":{"type":"object","properties":{"id":{"type":"string","maxLength":64}}}}]"#;
+    write_doc(
+        dir.path(),
+        "s",
+        "npm:s@1.0.0",
+        "2027-01-01T07:00:00Z",
+        "registry",
+        with_schema,
+        "[]",
+    );
+    let board = build(dir.path(), OffsetDateTime::UNIX_EPOCH).unwrap();
+    assert!(!board.rows[0].limited);
+}
+
+#[test]
+fn sandbox_scan_is_never_limited() {
+    // A live tools/list is the real surface, schemas or not.
+    let dir = TempDir::new().unwrap();
+    write_doc(
+        dir.path(),
+        "live",
+        "npm:live@1.0.0",
+        "2027-01-01T07:00:00Z",
+        "sandbox",
+        REAL_TOOL,
+        "[]",
+    );
+    let board = build(dir.path(), OffsetDateTime::UNIX_EPOCH).unwrap();
+    assert!(!board.rows[0].limited);
 }
