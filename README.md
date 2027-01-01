@@ -77,8 +77,11 @@ capframe doctor
 ## Quick start
 
 ```bash
-# 1. Map your agent's tool surface
-capframe find ./my-mcp-server.toml
+# 1. Map your agent's tool surface: point it at your MCP client config
+#    (Claude Desktop, Cursor and Cline all use the `mcpServers` format).
+#    It launches each server, lists its tools, and classifies them.
+capframe find ./claude_desktop_config.json
+#    An existing mcp-recon.inventory.v1 file works too.
 
 # 2. Mint a scoped capability token
 capframe bind \

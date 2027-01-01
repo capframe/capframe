@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
-use crate::modules::{dispatch, Module};
+use crate::modules::{dispatch, resolve_compatible, Module};
 
 /// Version of `mcp-recon-core` we compile against. Keep in lockstep with
 /// the `tag` value in this crate's Cargo.toml. Used as `scanner.version`
@@ -33,8 +33,14 @@ const MCP_RECON_CORE_VERSION: &str = "0.0.14";
 #[derive(ClapArgs, Debug)]
 #[command(about = "Discover the tool surface of an MCP server")]
 pub struct Args {
-    /// Path to an mcp-recon.inventory.v1 JSON file to classify.
+    /// What to scan: an MCP client config with `mcpServers` (Claude Desktop,
+    /// Cursor, Cline), whose servers are launched and enumerated live, or an
+    /// existing mcp-recon.inventory.v1 JSON file.
     pub target: PathBuf,
+
+    /// Per-server handshake + tools/list timeout when scanning a config.
+    #[arg(long, default_value_t = 60)]
+    pub timeout_secs: u64,
 
     /// Write findings to this file (default: ./capframe.findings.json)
     #[arg(short, long, default_value = "capframe.findings.json")]
@@ -57,11 +63,122 @@ pub enum Format {
     Pretty,
 }
 
-pub fn run(args: Args) -> Result<()> {
+pub fn run(mut args: Args) -> Result<()> {
+    // A client config is enumerated live into a temp inventory first; both
+    // classify paths then work on that inventory. The guard removes it.
+    let _tmp = match classify_target(&args.target)? {
+        TargetKind::Inventory => None,
+        TargetKind::McpConfig => {
+            let inv = enumerate_config(&args.target, &args.out, args.timeout_secs)?;
+            args.target = inv.0.clone();
+            Some(inv)
+        }
+    };
     if args.external {
         return run_external(&args);
     }
     run_inprocess(&args)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TargetKind {
+    Inventory,
+    McpConfig,
+}
+
+/// Decide what `target` is from its contents, not its extension: a JSON
+/// object with an `mcpServers` object is a client config; anything else is
+/// handed to the inventory parser (which reports its own error).
+fn classify_target(path: &Path) -> Result<TargetKind> {
+    // Unreadable target: not a config we can enumerate. Leave it to the
+    // normal path, so `--external` still version-gates before touching it
+    // and the in-process path reports the read error itself.
+    match fs::read_to_string(path) {
+        Ok(body) => Ok(kind_of(&body)),
+        Err(_) => Ok(TargetKind::Inventory),
+    }
+}
+
+fn kind_of(body: &str) -> TargetKind {
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(v) if v.get("mcpServers").is_some_and(|s| s.is_object()) => TargetKind::McpConfig,
+        _ => TargetKind::Inventory,
+    }
+}
+
+/// Temp inventory path, removed on drop.
+struct TempInventory(PathBuf);
+impl Drop for TempInventory {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Launch and enumerate every server in a client config with the installed,
+/// version-checked `mcp-recon enumerate`, writing an inventory beside `out`.
+fn enumerate_config(config: &Path, out: &Path, timeout_secs: u64) -> Result<TempInventory> {
+    let bin = resolve_compatible(Module::Find).context(
+        "scanning an MCP config launches its servers via the Find module; install it with `capframe install find`",
+    )?;
+    let dir = match out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::env::current_dir().context("resolve current directory")?,
+    };
+    let inv = TempInventory(dir.join(format!(
+        ".capframe-inventory-{}-{}.json",
+        std::process::id(),
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    )));
+    let mut child = std::process::Command::new(&bin)
+        .arg("enumerate")
+        .arg(config)
+        .arg("--out")
+        .arg(&inv.0)
+        .arg("--timeout-secs")
+        .arg(timeout_secs.to_string())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .with_context(|| format!("spawn {} enumerate", bin.display()))?;
+    // mcp-recon writes progress to stderr. Stream it live, minus its closing
+    // "wrote <inventory> — classify with: ..." hint: that temp file is
+    // classified and deleted here, so the hint would point at nothing.
+    if let Some(progress) = child.stderr.take() {
+        use std::io::BufRead as _;
+        for line in std::io::BufReader::new(progress)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if !line.contains("classify with:") {
+                eprintln!("{line}");
+            }
+        }
+    }
+    let status = child.wait().context("wait for mcp-recon enumerate")?;
+    if !status.success() {
+        anyhow::bail!("`mcp-recon enumerate {}` exited {status}", config.display());
+    }
+    if !inv.0.exists() {
+        anyhow::bail!("`mcp-recon enumerate` reported success but wrote no inventory");
+    }
+    // Fail closed: if no server yielded a single tool, nothing was scanned.
+    // Writing "0 findings" and exiting 0 would read as a clean result.
+    let body = fs::read_to_string(&inv.0).context("read enumerated inventory")?;
+    let scanned: mcp_recon_core::McpInventory =
+        serde_json::from_str(&body).context("parse enumerated inventory")?;
+    ensure_something_scanned(&scanned, config)?;
+    Ok(inv)
+}
+
+fn ensure_something_scanned(inv: &mcp_recon_core::McpInventory, config: &Path) -> Result<()> {
+    let tools: usize = inv.servers.iter().map(|s| s.tools.len()).sum();
+    if tools == 0 {
+        anyhow::bail!(
+            "no server in {} could be enumerated (0 tools), so nothing was scanned. \
+             See the per-server errors above; check each server's `command` starts on its own.",
+            config.display()
+        );
+    }
+    Ok(())
 }
 
 fn run_external(args: &Args) -> Result<()> {
@@ -82,8 +199,13 @@ fn run_inprocess(args: &Args) -> Result<()> {
     tracing::info!(target = %args.target.display(), "capframe find (in-process)");
     let body = fs::read_to_string(&args.target)
         .with_context(|| format!("read {}", args.target.display()))?;
-    let inv: mcp_recon_core::McpInventory = serde_json::from_str(&body)
-        .with_context(|| format!("parse {} as mcp-recon.inventory.v1", args.target.display()))?;
+    let inv: mcp_recon_core::McpInventory = serde_json::from_str(&body).with_context(|| {
+        format!(
+            "{} is neither an MCP client config (a JSON object with `mcpServers`, \
+             e.g. claude_desktop_config.json) nor an mcp-recon.inventory.v1 file",
+            args.target.display()
+        )
+    })?;
     let core_findings = mcp_recon_core::classify(&inv);
     let envelope = build_envelope(&inv, &core_findings, &args.target);
     let json = if args.format == Format::Pretty {
@@ -92,6 +214,12 @@ fn run_inprocess(args: &Args) -> Result<()> {
         serde_json::to_string(&envelope)?
     };
     fs::write(&args.out, json).with_context(|| format!("write {}", args.out.display()))?;
+    println!(
+        "capframe: wrote {} ({} findings across {} tools)",
+        args.out.display(),
+        envelope.findings.len(),
+        envelope.tools.len()
+    );
     tracing::debug!(
         path = %args.out.display(),
         findings = envelope.findings.len(),
@@ -277,6 +405,35 @@ fn category_counts(findings: &[cff::Finding]) -> BTreeMap<String, u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A config whose servers all fail to start must not produce a "clean"
+    /// 0-finding result with exit 0.
+    #[test]
+    fn config_scan_with_zero_tools_fails_closed() {
+        let empty: mcp_recon_core::McpInventory =
+            serde_json::from_str(r#"{"schema":"mcp-recon.inventory.v1","servers":[]}"#).unwrap();
+        assert!(ensure_something_scanned(&empty, Path::new("c.json")).is_err());
+    }
+
+    #[test]
+    fn mcp_client_config_is_detected_by_content() {
+        let cfg = r#"{"mcpServers":{"fs":{"command":"npx","args":["-y","x"]}}}"#;
+        assert_eq!(kind_of(cfg), TargetKind::McpConfig);
+        // Cursor/Cline configs carry extra top-level keys; still a config.
+        let cursor = r#"{"mcpServers":{},"other":1}"#;
+        assert_eq!(kind_of(cursor), TargetKind::McpConfig);
+    }
+
+    #[test]
+    fn inventories_and_junk_go_to_the_inventory_parser() {
+        let inv = r#"{"schema":"mcp-recon.inventory.v1","servers":[]}"#;
+        assert_eq!(kind_of(inv), TargetKind::Inventory);
+        // `mcpServers` must be an object; a string is not a config.
+        assert_eq!(kind_of(r#"{"mcpServers":"x"}"#), TargetKind::Inventory);
+        // Non-JSON (e.g. the old README's .toml) falls through to the parser,
+        // which now explains both accepted inputs.
+        assert_eq!(kind_of("[server]\nname = \"x\""), TargetKind::Inventory);
+    }
 
     fn inv_with_one_tool(
         name: &str,
