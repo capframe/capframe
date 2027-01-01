@@ -40,6 +40,22 @@ impl Module {
         }
     }
 
+    /// The exact module release `capframe install` fetches by default: the
+    /// version this capframe build was tested against. Pinning (instead of
+    /// asking GitHub's API for "latest") means installs make no API calls, so
+    /// they can't be rate-limited, and a new module release can't silently
+    /// install something this build's `version_req` band refuses (which is how
+    /// `capframe bind` broke from May to Dec 2026). Must sit inside
+    /// `version_req`; a unit test enforces it. Bump with the band, in a
+    /// capframe release, after the fresh-install e2e passes.
+    pub fn pinned_tag(self) -> &'static str {
+        match self {
+            Module::Find => "v0.0.15",
+            Module::Bind => "v0.9.0",
+            Module::Guard => "v0.5.9",
+        }
+    }
+
     pub fn short_name(self) -> &'static str {
         match self {
             Module::Find => "find",
@@ -218,18 +234,19 @@ mod tests {
     /// the shipped versions live from GitHub Releases and PyPI. Keep both —
     /// this runs offline on every push, that one catches releases made
     /// elsewhere.
+    ///
+    /// Since v0.2.3 the "shipped versions" are `Module::pinned_tag`, which is
+    /// exactly what `capframe install` fetches, so the pin and band can't drift.
     #[test]
-    fn bands_accept_the_currently_shipped_module_versions() {
-        for (m, shipped) in [
-            (Module::Find, "0.0.13"),
-            (Module::Bind, "0.9.0"),
-            (Module::Guard, "0.5.7"),
-        ] {
+    fn bands_accept_the_pinned_install_versions() {
+        for m in [Module::Find, Module::Bind, Module::Guard] {
+            let tag = m.pinned_tag();
             let req = semver::VersionReq::parse(m.version_req()).unwrap();
-            let v = semver::Version::parse(shipped).unwrap();
+            let v = semver::Version::parse(tag.trim_start_matches('v'))
+                .unwrap_or_else(|e| panic!("pinned tag `{tag}` is not semver: {e}"));
             assert!(
                 version_in_band(&req, &v),
-                "band `{}` for `{}` rejects shipped version {shipped}",
+                "band `{}` for `{}` rejects its own pinned install tag {tag}",
                 m.version_req(),
                 m.underlying_binary(),
             );

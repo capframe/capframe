@@ -20,9 +20,15 @@ pub struct Args {
     #[arg(value_enum)]
     pub modules: Vec<ModuleArg>,
 
-    /// Pin to a release tag (e.g. v0.3.1). Default = latest.
-    #[arg(long)]
+    /// Install this exact release tag (e.g. v0.3.1) instead of the pinned one.
+    /// Applies to every module named on the command line.
+    #[arg(long, conflicts_with = "latest")]
     pub version: Option<String>,
+
+    /// Install each module's newest release instead of the version this
+    /// capframe build pins. Refused if it falls outside the supported band.
+    #[arg(long)]
+    pub latest: bool,
 
     /// Install root (default: ~/.capframe)
     #[arg(long, env = "CAPFRAME_INSTALL")]
@@ -52,6 +58,17 @@ impl ModuleArg {
             ModuleArg::Guard => Module::Guard,
         }
     }
+}
+
+/// Which release of each module to install.
+#[derive(Debug, Clone, Copy)]
+enum VersionChoice<'a> {
+    /// The tag this capframe build pins (`Module::pinned_tag`). Default.
+    Pinned,
+    /// `--version <tag>`: exactly this tag.
+    Exact(&'a str),
+    /// `--latest`: the newest release, if inside the supported band.
+    Latest,
 }
 
 #[derive(Debug)]
@@ -97,13 +114,19 @@ pub fn run(args: Args) -> Result<()> {
     let mut state = State::load(&root)?;
     let mut failures: Vec<&'static str> = Vec::new();
 
+    let choice = match (args.version.as_deref(), args.latest) {
+        (Some(v), _) => VersionChoice::Exact(v),
+        (None, true) => VersionChoice::Latest,
+        (None, false) => VersionChoice::Pinned,
+    };
+
     for m in modules {
         let label = m.underlying_binary();
         println!("→ {label}");
         match install_one(
             m,
             &source_for(m),
-            args.version.as_deref(),
+            choice,
             &bin_dir,
             &mut state,
             args.force,
@@ -136,7 +159,7 @@ enum InstallOutcome {
 fn install_one(
     m: Module,
     src: &Source,
-    version_pin: Option<&str>,
+    choice: VersionChoice,
     bin_dir: &Path,
     state: &mut State,
     force: bool,
@@ -152,10 +175,17 @@ fn install_one(
 
     match src {
         Source::GithubRelease { owner, repo } => {
-            let version = match version_pin {
-                Some(v) => v.to_string(),
-                None => resolve_latest_tag(owner, repo)
-                    .with_context(|| format!("resolve latest tag for {owner}/{repo}"))?,
+            // Default is the tested pin: no GitHub API call (so no rate limit)
+            // and never a release this build's version band would refuse.
+            let version = match choice {
+                VersionChoice::Exact(v) => v.to_string(),
+                VersionChoice::Latest => {
+                    let tag = resolve_latest_tag(owner, repo)
+                        .with_context(|| format!("resolve latest tag for {owner}/{repo}"))?;
+                    ensure_tag_in_band(m, &tag)?;
+                    tag
+                }
+                VersionChoice::Pinned => m.pinned_tag().to_string(),
             };
             // Whatever ends up in the download URL — a user pin or a resolved
             // tag — must be tag-shaped before it reaches the network sink.
@@ -240,19 +270,56 @@ fn with_exe_suffix(name: &str) -> String {
     }
 }
 
+/// Resolve the newest release tag WITHOUT the GitHub REST API. The web URL
+/// `github.com/<o>/<r>/releases/latest` redirects to `.../releases/tag/<tag>`;
+/// reading that redirect isn't subject to the API's 60-requests/hour
+/// unauthenticated limit, which shared IPs (offices, CI pools) exhaust.
 fn resolve_latest_tag(owner: &str, repo: &str) -> Result<String> {
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/releases/latest");
-    let body = ureq::get(&url)
+    let url = format!("https://github.com/{owner}/{repo}/releases/latest");
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    let resp = agent
+        .get(&url)
         .set("User-Agent", "capframe-install")
-        .set("Accept", "application/vnd.github+json")
         .call()
-        .with_context(|| format!("GET {url}"))?
-        .into_string()?;
-    let v: serde_json::Value = serde_json::from_str(&body)?;
-    v["tag_name"]
-        .as_str()
-        .map(|s| s.to_string())
-        .ok_or_else(|| anyhow!("no tag_name in release response"))
+        .with_context(|| format!("GET {url}"))?;
+    let location = resp
+        .header("location")
+        .ok_or_else(|| anyhow!("{url} did not redirect (status {})", resp.status()))?;
+    tag_from_latest_redirect(location)
+}
+
+/// Pull the tag out of a `/releases/latest` redirect target.
+fn tag_from_latest_redirect(location: &str) -> Result<String> {
+    let tag = location
+        .split("/releases/tag/")
+        .nth(1)
+        .map(|t| t.trim_end_matches('/'))
+        .filter(|t| !t.is_empty() && !t.contains('/'))
+        .ok_or_else(|| anyhow!("unexpected /releases/latest redirect: `{location}`"))?;
+    validate_version_pin(tag)?;
+    Ok(tag.to_string())
+}
+
+/// `--latest` must not install a release this build's dispatcher would refuse
+/// to run: fail at install time, not later inside `capframe bind`.
+fn ensure_tag_in_band(m: Module, tag: &str) -> Result<()> {
+    let req = semver::VersionReq::parse(m.version_req())?;
+    let v = semver::Version::parse(tag.trim_start_matches('v')).with_context(|| {
+        format!(
+            "latest {} release `{tag}` is not a semver tag",
+            m.underlying_binary()
+        )
+    })?;
+    if !crate::modules::version_in_band(&req, &v) {
+        bail!(
+            "latest {} release is {tag}, outside the band this capframe supports ({}). \
+             Run without --latest to install the tested {}, or upgrade capframe.",
+            m.underlying_binary(),
+            m.version_req(),
+            m.pinned_tag(),
+        );
+    }
+    Ok(())
 }
 
 fn download(url: &str, to: &Path) -> Result<()> {
@@ -474,6 +541,51 @@ mod tests {
         // empty, path traversal, slash, whitespace, shell metacharacters
         for bad in ["", "../../etc", "a/b", "v1 0.0", "v1.0;rm -rf", "v1$(x)"] {
             assert!(validate_version_pin(bad).is_err(), "should reject `{bad}`");
+        }
+    }
+
+    #[test]
+    fn latest_redirect_yields_the_tag() {
+        let loc = "https://github.com/euanmcrosson-dotcom/capnagent/releases/tag/v0.9.0";
+        assert_eq!(tag_from_latest_redirect(loc).unwrap(), "v0.9.0");
+        assert_eq!(
+            tag_from_latest_redirect("/o/r/releases/tag/v1.2.3-rc.1/").unwrap(),
+            "v1.2.3-rc.1"
+        );
+    }
+
+    #[test]
+    fn latest_redirect_rejects_unexpected_targets() {
+        for bad in [
+            "https://github.com/o/r/releases",
+            "https://github.com/login?return_to=x",
+            "https://github.com/o/r/releases/tag/",
+            "https://github.com/o/r/releases/tag/v1/../../x",
+        ] {
+            assert!(
+                tag_from_latest_redirect(bad).is_err(),
+                "should reject `{bad}`"
+            );
+        }
+    }
+
+    /// The May–Dec 2026 bind outage: the installer fetched capnagent 0.9.0
+    /// while the dispatcher only accepted <0.8. `--latest` must refuse that
+    /// at install time.
+    #[test]
+    fn latest_out_of_band_is_refused_in_band_accepted() {
+        assert!(ensure_tag_in_band(Module::Bind, "v0.10.0").is_err());
+        assert!(ensure_tag_in_band(Module::Bind, "v0.6.0").is_err());
+        assert!(ensure_tag_in_band(Module::Bind, "v0.9.0").is_ok());
+        // a non-semver tag (e.g. capnagent's `py-v0.9.1` PyPI release) is refused
+        assert!(ensure_tag_in_band(Module::Bind, "py-v0.9.1").is_err());
+    }
+
+    #[test]
+    fn default_install_uses_pins_not_the_network() {
+        // Pins must be tag-shaped: they go straight into the download URL.
+        for m in [Module::Find, Module::Bind, Module::Guard] {
+            validate_version_pin(m.pinned_tag()).unwrap();
         }
     }
 

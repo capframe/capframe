@@ -11,6 +11,30 @@ own changelogs in their own repos.
 
 ## [Unreleased]
 
+## [0.2.3] — 2027-01-01
+
+### Changed
+
+- **`capframe install` installs pinned, tested module versions** (`Module::pinned_tag`:
+  mcp-recon v0.0.15, capnagent v0.9.0, mcp-guard v0.5.9) instead of asking the
+  GitHub API for "latest". That means no API calls, so installs can't be
+  rate-limited (60 requests/hour per IP unauthenticated, easily exhausted on
+  office or CI networks). It also means a new module release can't install
+  something this build's version band refuses, which is how `capframe bind`
+  broke from May to December 2026. A unit test asserts every pin sits inside
+  its band. `--version <tag>` still overrides the pin.
+- **New `capframe install --latest`:** installs each module's newest release,
+  resolved through the `github.com/.../releases/latest` web redirect (no API).
+  It is refused if that release is outside the supported band.
+- **`install.sh` / `install.ps1` no longer call api.github.com** to find the
+  latest capframe; they follow the same web redirect.
+
+### Added
+
+- **`install-e2e` workflow + `tests/e2e/fresh-install.sh`:** runs the real install
+  path on Debian 12, Ubuntu 22.04, Rocky 9 and Ubuntu 24.04 (daily, on release,
+  and on installer PRs) and checks install, doctor, find, bind, guard and report.
+
 ## [0.2.2] — 2027-01-01
 
 ### Fixed
